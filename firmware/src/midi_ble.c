@@ -37,13 +37,7 @@ const uint8_t adv_data_len = sizeof(adv_data);
 const uint8_t scan_resp_data[] = {
     // Name
     0x0E, BLUETOOTH_DATA_TYPE_COMPLETE_LOCAL_NAME,
-    'F',  'l',
-    'o',  'p',
-    'p',  'o',
-    't',  'r',
-    'o',  'n',
-    ' ',  'J',
-    'r',
+    'G',  'B', 'A',  ' ', 'S',  'y', 'n',  't', 'h',  'e', 's',  'z', 'r',
 };
 const uint8_t scan_resp_data_len = sizeof(scan_resp_data);
 

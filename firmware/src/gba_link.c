@@ -30,110 +30,176 @@ void gba_link_init() {
   gpio_pull_up(SD_PIN);
 }
 
-typedef struct reply16_multi_t {
-  uint16_t msgs[3];
-  size_t player_count;
-} reply16_multi_t;
 
-reply16_multi_t transfer16_multi(uint16_t);
-uint16_t transfer16_normal(uint16_t);
+gba_reply16_t transfer16(gba_link_mode_t mode, uint16_t data);
+gba_reply16_t transfer16_normal(uint16_t);
 uint32_t transfer32_normal(uint32_t);
 
+bool upload(gba_link_mode_t mode);
+
 bool gba_link_upload() {
+  return upload(GBA_LINK_MODE_MULTI);
+}
+
+bool reply_each_with_clientid(gba_reply16_t r, uint16_t expect) {
+  for (uint8_t i = 0; i < r.player_count; i++) {
+    uint16_t msg = r.msgs[i];
+    if ((msg & 0x0f) != (2 << i)){
+      return false;
+    }
+    if ((msg & 0xfff0) != expect) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool reply_some_masked(gba_reply16_t r, uint16_t expect, uint16_t mask) {
+  for (uint8_t i = 0; i < r.player_count; i++) {
+    uint16_t msg = r.msgs[i];
+    if ((msg & mask) == expect) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool reply_some(gba_reply16_t r, uint16_t expect) {
+  return reply_some_masked(r, expect, 0xffff);
+}
+
+bool reply_each_masked(gba_reply16_t r, uint16_t expect, uint16_t mask) {
+  for (uint8_t i = 0; i < r.player_count; i++) {
+    uint16_t msg = r.msgs[i];
+    if ((msg & mask) != expect) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool reply_each(gba_reply16_t r, uint16_t expect) {
+  return reply_each_masked(r, expect, 0xffff);
+}
+
+bool handshake(gba_link_mode_t mode, uint16_t req, uint16_t expect) {
+  gba_reply16_t r = transfer16(mode, req);
+  return reply_each_with_clientid(r, expect);
+}
+
+uint16_t client_bitmask(uint8_t count) {
+  switch (count) {
+  case 1:
+    return 0b0010;
+  case 2:
+    return 0b0110;
+  case 3:
+    return 0b1110;
+  default:
+    return 0;
+  }
+}
+
+bool upload(gba_link_mode_t mode) {
   uint32_t size = rom_get_size();
   if (size < 0xc0) {
-    printf("rom not available");
+    printf("GBA upload: rom not available");
     return false;
   }
 
   // align rom size
   size = (size + 0x0f) & ~0x0f;
 
-  uint16_t r;
+  gba_reply16_t r;
 
   // Send connection request, wait for slave to enter Normal mode
-  printf("GBA link: sending connection request\n");
+  printf("GBA upload: sending connection request\n");
 
-  while (true) {
-    r = transfer16_normal(0x6202);
-    printf(".");
+  for (uint8_t count = 0; count < 15;) {
+    r = transfer16(mode, 0x6200);
 
-    // Check whether slave has entered correct mode, recognition okay
-    if ((r & 0xfff0) == 0x7200) {
-      unsigned x = r & 0xf;
-      if (x != 2)
-        return false;
-      break;
+    if (reply_some(r, 0xffff) || reply_some(r, 0x0000) || r.player_count < 1) {
+      // reset counter
+      count = 0;
+      sleep_ms(1000 / 16);
+      continue;
     }
-    printf("%04x\n", r);
 
-    // Wait a bit before trying again
-    sleep_ms(5);
+    if (!reply_each_with_clientid(r, 0x7200)) {
+      printf("GBA upload: handshake failed\n");
+      return false;
+    }
+
+    count++;
   }
-
-  // Blue during transmission
-  // gpio_put(LED_BLUE, LOW);
 
   // Exchange master/slave info
-  r = transfer16_normal(0x6102);
-  if (r != 0x7202)
+  r = transfer16(mode, 0x6100 | client_bitmask(r.player_count));
+  if (!reply_each_with_clientid(r, 0x7200)) {
     return false;
+  }
 
   // Send header
-  printf("GBA link: sending header\n");
   for (size_t i = 0; i < 0xc0; i += 2) {
-
     // Send 2 bytes at a time
     uint16_t xxxx = (uint16_t)rom[i] | (uint16_t)rom[i + 1] << 8;
-    r = transfer16_normal(xxxx);
-
-    // Slave replies with index and id
-    if (((r >> 8) & 0xff) != (0xc0 - i) / 2) {
-      printf("counter does not match, want %d, got %d\n",(0xc0 -i), (r >> 8) & 0xff);
-      return false;
-    }
-    if ((r & 0xff) != 2) {
-      printf("client id does not match, got %d\n", r & 0xff);
+    uint16_t want_counter = ((0xc0 - i) / 2) << 8;
+    if (!handshake(mode, xxxx, want_counter)) {
+      printf("failed to transfer header, counter: %04x\n", want_counter);
       return false;
     }
   }
-
 
   printf("header transfer complete\n");
   // Transfer is complete
-  r = transfer16_normal(0x6200);
-  if (r != 2)
+  if (!handshake(mode, 0x6200, 0)) {
     return false;
+  }
 
   // Exchange master/slave info (again)
   printf("exchange parent client info again\n");
-  r = transfer16_normal(0x6202);
-  if (r != 0x7202)
+  if (!handshake(mode, 0x6200 | client_bitmask(r.player_count), 0x7200)) {
     return false;
+  }
 
   // Choose palette
   uint8_t pp = 0xd1;
 
-  printf("send palette data\n");
+
   // Wait until slave is ready
   while (true) {
-    r = transfer16_normal(0x6300 | pp);
-    if ((r & 0xff00) == 0x7300)
+    r = transfer16(mode, 0x6300 | pp);
+    if (reply_some_masked(r, 0x7200, 0xff00)) {
+      continue;
+    }
+    if (reply_each_masked(r, 0x7300, 0xff00)) {
+      // all clients ready
       break;
+    }
+
+    printf("invalid client response on palette info\n");
+    return false;
   }
 
-
-  // Random client data
-  uint8_t cc = r & 0xff;
-
   // Compute handshake data
-  uint8_t hh = (0x11 + cc + 0xff + 0xff) & 0xff;
+  uint8_t hh = 0x11;
+  // used for encryption later
+  uint32_t m = pp;
+  for (uint8_t i = 0; i < 3; i++) {
+    // Add in random client data or 0xff if player is not available
+    uint32_t cc = i < r.player_count ? r.msgs[i] & 0xff : 0xff;
+    hh += cc;
+    m |= cc << (8 * (i + 1));
+  }
 
   printf("send handshake\n");
   // Send handshake
-  r = transfer16_normal(0x6400 | hh);
-  if ((r & 0xff00) != 0x7300)
-    return false;
+  r = transfer16(mode, 0x6400 | hh);
+  for (uint8_t i = 0; i < r.player_count; i++) {
+    if ((r.msgs[i] & 0xff00) != 0x7300) {
+      return false;
+    }
+  }
 
   // Wait a bit
   sleep_ms(1000 / 16);
@@ -142,17 +208,23 @@ bool gba_link_upload() {
 
   // Send length information
   uint16_t llll = (size - 0xc0) / 4 - 0x34;
-  r = transfer16_normal(llll);
-  if ((r & 0xff00) != 0x7300)
-    return false;
-  uint8_t rr = r & 0xff;
+  uint32_t f = hh;
+  r = transfer16(mode, llll);
+  for (uint8_t i = 0; i < 3; i++) {
+    uint32_t rr = 0xff;
+    if (i < r.player_count) {
+      if ((r.msgs[i] & 0xff00) != 0x7300) {
+        return false;
+      }
+      rr = r.msgs[i] & 0xff;
+    }
+    f |= rr << (8 * (i + 1));
+  }
 
   // Send encrypted payload
-  uint32_t c = 0x0000fff8;
-  uint32_t x = 0x0000a517;
-  uint32_t k = 0x6465646f;
-  uint32_t m = 0xffff0000 | cc << 8 | pp;
-  uint32_t f = 0xffff0000 | rr << 8 | hh;
+  uint32_t c = mode == GBA_LINK_MODE_NORMAL ? 0xc387 : 0xfff8;
+  uint32_t x = mode == GBA_LINK_MODE_NORMAL ? 0xc37b : 0xa517;
+  uint32_t k = mode == GBA_LINK_MODE_NORMAL ? 0x43202f2f : 0x6465646f;
   for (size_t i = 0xc0; i < size; i += 4) {
 
     // Send 4 bytes at a time
@@ -173,17 +245,23 @@ bool gba_link_upload() {
     uint32_t complement = -(uint32_t)0x2000000 - (uint32_t)i;
     uint32_t yyyyyyyy = data ^ complement ^ m ^ k;
     
-    r = transfer16_normal(yyyyyyyy & 0xFFFF);
-    // Client replies with lower bits of destination address
-    if (r != i) {
-      printf("address mismatch want %d got %d\n", i, r);
-      return false;
-    }
-    r = transfer16_normal(yyyyyyyy >> 16);
-    // Client replies with lower bits of destination address
-    if (r != i + 2) {
-      printf("2nd word address mismatch want %d got %d\n", i + 2, r);
-      return false;
+    if (mode == GBA_LINK_MODE_NORMAL) {
+      uint32_t rn = transfer32_normal(yyyyyyyy);
+      if ((rn >> 16) != (i & 0xffff)) {
+        printf("address mismatch at byte %d\n", i);
+        return false;
+      }
+    } else {
+      r = transfer16(mode, yyyyyyyy & 0xFFFF);
+      if (!reply_each(r, i & 0xffff)) {
+        printf("address mismatch at byte %d", i);
+        return false;
+      }
+      r = transfer16(mode, yyyyyyyy >> 16);
+      if (!reply_each(r, (i + 2) & 0xffff)) {
+        printf("address mismatch at byte %d", i);
+        return false;
+      }
     }
   }
   printf("final checksum update\n");
@@ -193,40 +271,56 @@ bool gba_link_upload() {
   for (unsigned bit = 0; bit < 32; ++bit) {
     bool carry = c & 1;
     c >>= 1;
-    if (carry)
+    if (carry) {
       c ^= x;
+    }
   }
 
   // Client just acknowledged the last bits
-  r = transfer16_normal(0x0065);
-  if (r != (size & 0xffff)) {
-    printf("checksum reply failed, want %d, got %d\n", size & 0xffff, r);
-    return false;
+  r = transfer16(mode, 0x0065);
+  for (uint8_t ic = 0; ic < r.player_count; ic++) {
+    if (r.msgs[ic] != (size & 0xffff)) {
+      printf("checksum reply for client %d failed, want %d, got %d\n", ic, size & 0xffff, r.msgs[ic]);
+      return false;
+    }
   }
 
   printf("wait for CRC transfer\n");
   // Wait until all slaves are ready for CRC transfer
   while (true) {
-    r = transfer16_normal(0x0065);
-    if (r == 0x0075)
+    r = transfer16(mode, 0x0065);
+
+    if (reply_some(r, 0x074)) {
+      // at least one client is not ready
+      continue;
+    }
+    if (reply_each(r, 0x075)) {
+      // all clients ready
       break;
-    if (r != 0x0074)
-      return false;
+    }
+
+    // invalid response
+    return false;
   }
 
   printf("signal CRC\n");
 
   // Signal that CRC will follow
-  r = transfer16_normal(0x0066);
-  if (r != 0x0075)
-    return false;
+  r = transfer16(mode, 0x0066);
+  for (uint8_t ic = 0; ic < r.player_count; ic++) {
+    if (r.msgs[ic] != 0x0075){
+      return false;
+    }
+  }
 
-  printf("exchange RCR\n");
+  printf("exchange CRC\n");
   // Exchange CRC
-  r = transfer16_normal((uint16_t)(c & 0xffff));
-  if (r != c) {
-    printf("CRC failed, want %04x, got %04x\n", c, r);
-    return false;
+  r = transfer16(mode, (uint16_t)(c & 0xffff));
+  for (uint8_t ic = 0; ic < r.player_count; ic++) {
+    if (r.msgs[ic] != c) {
+      printf("CRC failed, want %04x, got %04x\n", c, r.msgs[ic]);
+      return false;
+    }
   }
 
   printf("GBA link: ROM sent\n");
@@ -235,12 +329,15 @@ bool gba_link_upload() {
   return true;
 }
 
-uint16_t transfer16_normal(uint16_t msg) {
-  reply16_multi_t reply = transfer16_multi(msg);
-  
-  return reply.msgs[0];
-  //uint32_t reply = transfer32_normal((uint32_t)msg & 0xffff);
-  //return (uint16_t)(reply >> 16);
+gba_reply16_t transfer16_normal(uint16_t msg) {
+  uint32_t reply32 = transfer32_normal((uint32_t)msg & 0xffff);
+
+  gba_reply16_t reply = {
+    .player_count = 1,
+    .msgs = { reply32  >> 16, 0xffff, 0xffff },
+  };
+
+  return reply;
 }
 
 absolute_time_t bit_time_offset(absolute_time_t start, size_t bit) {
@@ -305,8 +402,8 @@ bool recv16_multi(uint16_t* dst, uint8_t timeout_us) {
 }
 
 
-reply16_multi_t transfer16_multi(uint16_t msg) {
-  reply16_multi_t result = {
+gba_reply16_t transfer16_multi(uint16_t msg) {
+  gba_reply16_t result = {
     .msgs = { 0x0000, 0x0000, 0x0000 },
     .player_count = 0,
   };
@@ -342,6 +439,26 @@ reply16_multi_t transfer16_multi(uint16_t msg) {
   return result;
 }
 
+gba_reply16_t transfer16(gba_link_mode_t mode, uint16_t msg) {
+  switch (mode) {
+    case GBA_LINK_MODE_NORMAL:
+      return transfer16_normal(msg);
+    case GBA_LINK_MODE_MULTI:
+      return transfer16_multi(msg);
+    default:
+      break;
+  }
+  gba_reply16_t retn = {
+    .player_count = 0,
+    .msgs = { 0xffff, 0xffff, 0xffff },
+  };
+  return retn;
+}
+
+gba_reply16_t gba_transfer(uint16_t msg) {
+  return transfer16(GBA_LINK_MODE_MULTI, msg);
+}
+
 uint32_t transfer32_normal(uint32_t msg) {
   uint32_t reply = 0;
 
@@ -352,7 +469,7 @@ uint32_t transfer32_normal(uint32_t msg) {
     gpio_put(SC_PIN, false);
 
     // Write i-th bit
-    gpio_put(SI_PIN, (msg & (1 << i)));
+    gpio_put(SI_PIN, (msg & (1u << i)));
 
     // Wait a bit
     sleep_us(4);
@@ -361,7 +478,9 @@ uint32_t transfer32_normal(uint32_t msg) {
     gpio_put(SC_PIN, true);
 
     // Read i-th bit as well
-    reply |= (gpio_get(SO_PIN) ? 1 : 0) << i;
+    if (gpio_get(SO_PIN)) {
+      reply |= 1u << i;
+    }
 
     // Wait a bit
     sleep_us(4);
@@ -369,6 +488,9 @@ uint32_t transfer32_normal(uint32_t msg) {
 
   // Leave SI high to signal readiness
   gpio_put(SI_PIN, true);
+
+  while (gpio_get(SO_PIN));
+  sleep_us(36);
 
   return reply;
 }

@@ -1,6 +1,6 @@
 TARGET = build/floppotron-jr.elf
 
-.PHONY: flash clean distclean debug
+.PHONY: flash clean distclean debug testnote
 
 $TARGET: src/*.c src/*.h CMakeLists.txt
 	mkdir -p build
@@ -25,3 +25,8 @@ debug-gdb: ${TARGET}
 
 serial:
 	minicom -b 115200 -o -D /dev/ttyACM0
+
+testnote:
+	aseqsend -p 128:0 "90 3c 7f"
+	sleep 1
+	aseqsend -p 128:0 "80 3c 7f"

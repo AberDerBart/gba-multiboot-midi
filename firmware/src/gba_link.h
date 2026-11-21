@@ -2,9 +2,21 @@
 
 #include <stddef.h>
 #include <stdbool.h>
+#include <stdint.h>
+
+typedef enum gba_link_mode_t {
+  GBA_LINK_MODE_NORMAL,
+  GBA_LINK_MODE_MULTI,
+} gba_link_mode_t;
+
+typedef struct gba_reply16_t {
+  uint16_t msgs[3];
+  size_t player_count;
+} gba_reply16_t;
 
 void gba_link_init();
 
 bool gba_link_upload();
 
-void gba_link_send();
+gba_reply16_t gba_transfer(uint16_t msg);
+
