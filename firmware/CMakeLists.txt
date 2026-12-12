@@ -37,6 +37,10 @@ endfunction()
 add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/lib/ring_buffer_lib)
 add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/lib/pico-w-ble-midi-lib)
 
+list(APPEND CMAKE_MODULE_PATH $ENV{NANOPB_SRC}/extra)
+find_package(Nanopb REQUIRED)
+nanopb_generate_cpp(PROTO_SRCS PROTO_HDRS ../proto/serial.proto)
+
 # rest of your project
 add_executable(${target_name} 
         src/main.c
@@ -46,9 +50,11 @@ add_executable(${target_name}
         src/rom.c
         src/serial.c
         src/cmd.c
+        src/flash.c
+        ${PROTO_SRCS}
 )
 
-target_include_directories(${target_name} PRIVATE ${CMAKE_CURRENT_LIST_DIR}/src)
+target_include_directories(${target_name} PRIVATE ${CMAKE_CURRENT_LIST_DIR}/src ${NANOPB_INCLUDE_DIRS} ${CMAKE_CURRENT_BINARY_DIR})
 
 target_link_libraries(
         ${target_name}

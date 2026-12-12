@@ -280,7 +280,7 @@ bool upload(gba_link_mode_t mode) {
   r = transfer16(mode, 0x0065);
   for (uint8_t ic = 0; ic < r.player_count; ic++) {
     if (r.msgs[ic] != (size & 0xffff)) {
-      printf("checksum reply for client %d failed, want %d, got %d\n", ic, size & 0xffff, r.msgs[ic]);
+      printf("checksum reply for client %u failed, want %lu, got %u\n", ic, size & 0xffff, r.msgs[ic]);
       return false;
     }
   }
@@ -318,7 +318,7 @@ bool upload(gba_link_mode_t mode) {
   r = transfer16(mode, (uint16_t)(c & 0xffff));
   for (uint8_t ic = 0; ic < r.player_count; ic++) {
     if (r.msgs[ic] != c) {
-      printf("CRC failed, want %04x, got %04x\n", c, r.msgs[ic]);
+      printf("CRC failed, want %04x, got %04x\n", (uint16_t) (c & 0xffff), r.msgs[ic]);
       return false;
     }
   }

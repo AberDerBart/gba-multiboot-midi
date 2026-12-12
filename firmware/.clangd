@@ -1,4 +1,11 @@
 CompileFlags:
   CompilationDatabase: build
-  Compiler: arm-none-eabi-gcc
-
+  Add:
+    - -U__INT32_TYPE__
+    - -D__INT32_TYPE__=long int
+    - -U__UINT32_TYPE__
+    - -D__UINT32_TYPE__=long unsigned int
+    - -U__INT_LEAST32_TYPE__
+    - -D__INT_LEAST32_TYPE__=long int
+    - -U__UINT_LEAST32_TYPE__
+    - -D__UINT_LEAST32_TYPE__=long unsigned int

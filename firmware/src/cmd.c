@@ -1,105 +1,138 @@
 #include "cmd.h"
-#include "rom.h"
-#include "serial.h"
 
 #include <pico/stdio.h>
 #include <stdio.h>
 #include <string.h>
 
-#include "gba_link.h"
+#include <pb_decode.h>
+#include <pb_encode.h>
+#include "pb.h"
+#include "rom.h"
+#include "serial.pb.h"
 
 #define MAX_CMD_LEN 128
 
-typedef struct cmd_t {
-  char* cmd;
-  int (*handler)();
-} cmd_t;
+#define START_BYTE 254
+#define END_BYTE 253
+#define ESC_BYTE 252
 
-int handle_upload() {
-  rom_upload_stdio();
-  return 0;
-}
-
-cmd_t cmd_upload = {
-  .cmd="upload",
-  .handler = handle_upload,
-};
-
-int handle_boot() {
-  if (gba_link_upload()) {
-    return 0;
-  }
-  return -1;
-}
-
-cmd_t cmd_boot =  {
-  .cmd = "boot",
-  .handler = handle_boot,
-};
-
-cmd_t* cmds[3] = {
-  &cmd_upload,
-  &cmd_boot,
-  NULL
-};
+uint8_t msg_buffer[Request_size];
+size_t buffer_index = 0; 
 
 void handle_message();
 
-void cmd_task() {
-  static size_t index = 0;
+bool push_byte(uint8_t byte) {
+  if (buffer_index >= Request_size) {
+    return false;
+  }
+  msg_buffer[buffer_index] = byte;
+  buffer_index++;
+  return true;
+}
+
+static void send_error(char* msg);
+
+static bool read() {
+  static bool esc = false;
+  static bool msg_invalid = true;
 
   while (true) {
-    int read = stdio_getchar_timeout_us(0);
-    char c = read & 0xff;
-    if (read != c) {
-      // some error occured, stop reading
-      break;
+    int r = stdio_getchar_timeout_us(0);
+    if (r < 0) {
+      return false;
     }
 
-    if (index >= MAX_CMD_LEN) {
-      index = 0;
-      printf("cmd buffer overflow\n");
-      printf("#");
+    if (esc) {
+      esc = false;
+      if (msg_invalid) {
+        continue;
+      }
+      if (!push_byte(r)) {
+        msg_invalid = true;
+        send_error("buffer overflow");
+      }
       continue;
     }
-    switch (c) {
-      case '\r':
-        // skip carriage return
+
+    switch (r) {
+      case START_BYTE:
+        buffer_index = 0;
+        msg_invalid = false;
         continue;
-      case '\n':
-        serial_buffer[index] = 0;
-        index = 0;
-        handle_message();
-        continue;
-      case ' ':
-      case '\t':
-        if (index == 0 || serial_buffer[index-1] == ' ' || serial_buffer[index-1] == '\t') {
-          // skip leading or repeated whitespaces
+      case END_BYTE:
+        if (msg_invalid) {
           continue;
         }
-        // fallthrough
+        msg_invalid = true;
+        return true;
+      case ESC_BYTE:
+        esc = true;
+        continue;
       default:
-        serial_buffer[index] = c;
-        index++;
+        if (msg_invalid) {
+          continue;
+        }
+        if (!push_byte(r)) {
+          msg_invalid = true;
+          send_error( "buffer overflow");
+        }
     }
   }
 }
 
-void handle_message() {
-  if (!strncmp((char*) serial_buffer, "", MAX_CMD_LEN)) {
-    printf("#");
+static bool write(uint8_t* buf, size_t n) {
+  stdio_putchar_raw(START_BYTE);
+  stdio_putchar_raw(START_BYTE);
+  for (size_t i = 0; i < n; i++) {
+    uint8_t b = buf[i];
+    if (b == START_BYTE || b == END_BYTE || b == ESC_BYTE) {
+      stdio_putchar_raw(ESC_BYTE);
+    }
+    stdio_putchar_raw(b);
+  }
+  stdio_putchar_raw(END_BYTE);
+  return true;
+}
+
+static void send_error(char* msg) {
+  static Response resp = Response_init_zero;
+  resp.which_msg = Response_generic_error_tag;
+  resp.msg.generic_error.code = 1;
+  snprintf(resp.msg.generic_error.msg, 128, "%s", msg);
+
+  pb_ostream_t os = pb_ostream_from_buffer(msg_buffer, sizeof(msg_buffer));
+  pb_encode(&os, Response_fields, &resp);
+
+  write(msg_buffer, os.bytes_written);
+}
+
+void cmd_task() {
+  if (!read()) {
     return;
   }
 
-  for (cmd_t** cmd = cmds; *cmd != NULL; cmd++) {
-    if(!strncmp(serial_buffer, (*cmd)->cmd, MAX_CMD_LEN)) {
-      int result = (*cmd)->handler();
-      printf("RESULT: %d\n", result);
-      printf("#");
-      return;
-    }
+  static Request req = Request_init_zero;
+  static Response resp = Response_init_zero;
+  pb_istream_t is = pb_istream_from_buffer(msg_buffer, buffer_index);
+
+  if (!pb_decode(&is, Request_fields, &req)) {
+    send_error( "failed to parse message");
+    return;
   }
 
-  printf("unknown command: %s\n", serial_buffer);
-  printf("#");
+  switch (req.which_msg) {
+    case Request_upload_tag:
+      resp.which_msg = Response_upload_tag;
+      rom_handle_upload_request(&req.msg.upload, &resp.msg.upload);
+      break;
+    default:
+      send_error( "unknown message");
+      return;
+  }
+
+  pb_ostream_t os = pb_ostream_from_buffer(msg_buffer, sizeof(msg_buffer));
+  pb_encode(&os, Response_fields, &resp);
+
+  write(msg_buffer, os.bytes_written);
 }
+

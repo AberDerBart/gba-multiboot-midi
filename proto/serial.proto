@@ -1,0 +1,41 @@
+syntax = "proto3";
+
+message Request {
+  oneof msg {
+    UploadReq upload = 2;
+    BootReq boot = 3;
+  }
+}
+
+message Response {
+  oneof msg {
+    Error generic_error = 1;
+    UploadResp upload = 2;
+    BootResp boot = 3;
+  }
+}
+
+message Error {
+  int32 code = 1;
+  string msg = 2;
+}
+
+message UploadReq {
+  // only set on first message
+  bool reset = 1;
+  int32 total_size = 2;
+  bytes block = 4;
+}
+
+message UploadResp {
+  Error error = 1;
+  bool done = 2;
+}
+
+message BootReq {
+  // empty
+}
+
+message BootResp {
+  Error error = 1;
+}

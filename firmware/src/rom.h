@@ -3,7 +3,9 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "serial.pb.h"
+
 extern const uint8_t *rom;
 uint32_t rom_get_size();
 
-bool rom_upload_stdio();
+void rom_handle_upload_request(UploadReq* req, UploadResp* resp);

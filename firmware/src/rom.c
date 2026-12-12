@@ -1,10 +1,13 @@
-#include "rom.h"
-#include "serial.h"
+#include <hardware/flash.h>
 #include <pico/stdio.h>
 #include <pico/stdio_usb.h>
-#include <hardware/flash.h>
-#include <pico/flash.h>
-#include <string.h>
+#include <stdio.h>
+
+#include "rom.h"
+#include "cmd.h"
+#include "flash.h"
+
+#include "serial.pb.h"
 
 #define TIMEOUT 100000
 
@@ -31,89 +34,59 @@ uint32_t rom_get_size() {
   return rom_header->size;
 }
 
-bool stdio_read_uint32(uint32_t* dst) {
-  uint32_t buf = 0;
-  for (int i = 0; i < 4; i++) {
-    int r = stdio_getchar_timeout_us(TIMEOUT);
-    if (r != (0xff & r)) {
-      return false;
+static_assert(FLASH_SECTOR_SIZE == 4096, "Unexpected FLASH_SECTOR SIZE");
+
+void rom_handle_upload_request(UploadReq* req, UploadResp* resp) {
+  // make sure flash sectors match with proto file size
+
+  // initialize response
+  resp->has_error = false;
+  resp->error.code = 0;
+  resp->error.msg[0] = 0;
+  resp->done = false;
+
+  static uint32_t progress = 0;
+  static uint32_t total_size = 0;
+
+  if (req->reset) {
+    if (req->total_size < MIN_ROM_SIZE || req->total_size > MAX_ROM_SIZE) {
+      resp->has_error = true;
+      resp->error.code = ERROR_INTERNAL;
+      snprintf(resp->error.msg, 128, "invalid size");
+      return;
     }
-    buf |= (uint32_t)r << (i * 8);
-  }
-  *dst = buf;
-  return true;
-}
-
-void flash_erase_header(void* _) {
-  (void) _;
-  flash_range_erase(FLASH_HEADER_OFFSET, FLASH_SECTOR_SIZE);
-}
-
-
-void flash_write_sector(void* param) {
-  uint32_t* page_offset = param;
-  flash_range_erase(*page_offset, FLASH_SECTOR_SIZE);
-  flash_range_program(*page_offset, serial_buffer, FLASH_SECTOR_SIZE);
-}
-
-void flash_write_header(void* header) {
-  memset(serial_buffer, 0xff, FLASH_PAGE_SIZE);
-  memcpy(serial_buffer, header, sizeof(rom_header_t));
-  flash_range_program(FLASH_HEADER_OFFSET, serial_buffer, FLASH_PAGE_SIZE);
-}
-
-bool rom_upload_stdio() {
-  if (!stdio_usb_connected()) {
-    return false;
+    progress = 0;
+    total_size = req->total_size;
+    flash_erase_sector(FLASH_HEADER_OFFSET);
+  } else if (progress >= total_size) {
+    resp->has_error = true;
+    resp->error.code = ERROR_INTERNAL;
+    snprintf(resp->error.msg, 128, "no upload in progress");
+    return;
   }
 
-  rom_header_t header = {
-    .size = 0,
-    .magic_number = MAGIC_NUMBER,
-  };
+  bool is_last_block = progress + FLASH_SECTOR_SIZE >= total_size;
+  uint32_t want_size = is_last_block ? total_size - progress : FLASH_SECTOR_SIZE;
 
-  if (!stdio_read_uint32(&header.size)) {
-    return false;
-  }
-  
-  if (header.size < MIN_ROM_SIZE || header.size > MAX_ROM_SIZE) {
-    return false;
+  if (req->block.size != want_size) {
+    resp->has_error = true;
+    resp->error.code = ERROR_INTERNAL;
+    snprintf(resp->error.msg, 128, "invalid block size, want %lu", want_size);
+    return;
   }
 
-  // erase header first, so if something goes wrong along the way, the rom is considered invalid
-  if (flash_safe_execute(flash_erase_header, NULL, 100) != PICO_OK) {
-    return false;
+  flash_write_sector(FLASH_ROM_OFFSET + progress, req->block.bytes, req->block.size);
+
+  progress += req->block.size;
+
+  if (is_last_block) {
+    rom_header_t header = {
+      .size = total_size,
+      .magic_number = MAGIC_NUMBER,
+    };
+    flash_write_sector(FLASH_HEADER_OFFSET, &header, sizeof(header));
+
+    resp->done = true;
   }
-
-  uint32_t remaining = header.size;
-
-
-  // copy data
-  uint32_t page_offset = FLASH_ROM_OFFSET;
-  while (remaining > 0) {
-    unsigned int i = 0;
-    for (; i < FLASH_SECTOR_SIZE && i < remaining; i++) {
-      int c = stdio_getchar_timeout_us(TIMEOUT);
-      if (c != (0xff & c)) {
-        return false;
-      }
-      serial_buffer[i] = c & 0xff;
-    }
-    if (i < FLASH_SECTOR_SIZE) {
-      memset(&serial_buffer[i], 0, FLASH_SECTOR_SIZE-i);
-    }
-    if (flash_safe_execute(flash_write_sector, &page_offset, 100) != PICO_OK) {
-      return false;
-    }
-    page_offset += FLASH_SECTOR_SIZE;
-    remaining -= i;
-  }
-  
-  // write header to flash
-  if (flash_safe_execute(flash_write_header, &header, 100) != PICO_OK) {
-    return false;
-  }
-
-  return true;
 }
 
