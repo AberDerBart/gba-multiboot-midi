@@ -14,21 +14,17 @@
     {
       packages.x86_64-linux.elf2uf2-rs = pkgs.callPackage ./elf2uf2.nix { };
       
-      packages.x86_64-linux.gba-config =
-        let
-          python = pkgs.python3.withPackages (ps: [ ps.pyserial ps.protobuf ]);
-          src = pkgs.lib.cleanSourceWith {
-            src = ./tools/config;
-            filter = path: type: baseNameOf path != "__pycache__";
-          };
-        in
-        pkgs.runCommand "gba-synth-config" {
-          nativeBuildInputs = [ pkgs.makeWrapper ];
-        } ''
-          mkdir -p $out/bin
-          makeWrapper ${python}/bin/python $out/bin/gba-synth-config \
-            --add-flags ${src}/config.py
+      packages.x86_64-linux.gba-config = pkgs.buildGo127Module {
+        pname = "gba-synth-config";
+        version = "0.1.0";
+        src = ./tools/config-go;
+        vendorHash = "sha256-IgeCaSAZrgmA8csZboxZ3HyaQSqjrZSc8/70AlqEFbs=";
+        # the binary is named after the Go module ("config")
+        postInstall = ''
+          mv $out/bin/config $out/bin/gba-synth-config
         '';
+        meta.mainProgram = "gba-synth-config";
+      };
 
       devShell.x86_64-linux = pkgs.mkShell {
         nativeBuildInputs = [
