@@ -408,11 +408,12 @@ gba_reply16_t transfer16_multi(uint16_t msg) {
     .player_count = 0,
   };
 
-  uint32_t irq = save_and_disable_interrupts();
-
   while (!gpio_get(SD_PIN)) {
     // Wait for ready signal (nobody is pulling SD low)
   }
+
+  uint32_t irq = save_and_disable_interrupts();
+
   // signal start of transfer
   gpio_put(SC_PIN, false);
   // signal that the master is sending
