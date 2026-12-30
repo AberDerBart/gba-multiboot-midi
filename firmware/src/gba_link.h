@@ -1,5 +1,6 @@
 #pragma once
 
+#include "serial.pb.h"
 #include <stddef.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -16,7 +17,7 @@ typedef struct gba_reply16_t {
 
 void gba_link_init();
 
-bool gba_link_upload();
+void handle_boot_request(BootReq* req, BootResp* resp);
 
 gba_reply16_t gba_transfer(uint16_t msg);
 

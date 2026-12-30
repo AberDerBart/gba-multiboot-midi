@@ -1,6 +1,7 @@
 #include "gba_link.h"
 #include "pico/time.h"
 #include <hardware/sync.h>
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include "hardware/gpio.h"
@@ -100,11 +101,24 @@ uint16_t client_bitmask(uint8_t count) {
   }
 }
 
-bool upload(gba_link_mode_t mode) {
+void boot_resp_error(BootResp* resp, const char* fmt, ...) {
+  va_list args;
+  va_start(args, fmt);
+  resp->has_error = true;
+  resp->error.code = 1;
+  vsnprintf(resp->error.msg, sizeof(resp->error.msg), fmt, args);
+  va_end(args);
+}
+
+void handle_boot_request(BootReq* _, BootResp* resp) {
+  resp->has_error = false;
+
+  gba_link_mode_t mode = GBA_LINK_MODE_MULTI;
+  
   uint32_t size = rom_get_size();
   if (size < 0xc0) {
-    printf("GBA upload: rom not available");
-    return false;
+    boot_resp_error(resp, "ROM not available");
+    return;
   }
 
   // align rom size
@@ -113,7 +127,6 @@ bool upload(gba_link_mode_t mode) {
   gba_reply16_t r;
 
   // Send connection request, wait for slave to enter Normal mode
-  printf("GBA upload: sending connection request\n");
 
   for (uint8_t count = 0; count < 15;) {
     r = transfer16(mode, 0x6200);
@@ -126,8 +139,8 @@ bool upload(gba_link_mode_t mode) {
     }
 
     if (!reply_each_with_clientid(r, 0x7200)) {
-      printf("GBA upload: handshake failed\n");
-      return false;
+      boot_resp_error(resp, "GBA upload: handshake failed\n");
+      return;
     }
 
     count++;
@@ -136,7 +149,8 @@ bool upload(gba_link_mode_t mode) {
   // Exchange master/slave info
   r = transfer16(mode, 0x6100 | client_bitmask(r.player_count));
   if (!reply_each_with_clientid(r, 0x7200)) {
-    return false;
+    boot_resp_error(resp, "Invalid role info response");
+    return;
   }
 
   // Send header
@@ -145,21 +159,21 @@ bool upload(gba_link_mode_t mode) {
     uint16_t xxxx = (uint16_t)rom[i] | (uint16_t)rom[i + 1] << 8;
     uint16_t want_counter = ((0xc0 - i) / 2) << 8;
     if (!handshake(mode, xxxx, want_counter)) {
-      printf("failed to transfer header, counter: %04x\n", want_counter);
-      return false;
+      boot_resp_error(resp, "failed to transfer header, counter: %04x\n", want_counter);
+      return;
     }
   }
 
-  printf("header transfer complete\n");
   // Transfer is complete
   if (!handshake(mode, 0x6200, 0)) {
-    return false;
+    boot_resp_error(resp, "handshake failed");
+    return;
   }
 
   // Exchange master/slave info (again)
-  printf("exchange parent client info again\n");
   if (!handshake(mode, 0x6200 | client_bitmask(r.player_count), 0x7200)) {
-    return false;
+    boot_resp_error(resp, "Invalid role info response");
+    return;
   }
 
   // Choose palette
@@ -177,8 +191,8 @@ bool upload(gba_link_mode_t mode) {
       break;
     }
 
-    printf("invalid client response on palette info\n");
-    return false;
+    boot_resp_error(resp, "invalid client response on palette info\n");
+    return;
   }
 
   // Compute handshake data
@@ -197,14 +211,13 @@ bool upload(gba_link_mode_t mode) {
   r = transfer16(mode, 0x6400 | hh);
   for (uint8_t i = 0; i < r.player_count; i++) {
     if ((r.msgs[i] & 0xff00) != 0x7300) {
-      return false;
+      boot_resp_error(resp, "Handshake failed for client %d, want 0x73xx, got: %04x", i, r.msgs[i]);
+      return;
     }
   }
 
   // Wait a bit
   sleep_ms(1000 / 16);
-
-  printf("GBA link: sending payload\n");
 
   // Send length information
   uint16_t llll = (size - 0xc0) / 4 - 0x34;
@@ -214,7 +227,8 @@ bool upload(gba_link_mode_t mode) {
     uint32_t rr = 0xff;
     if (i < r.player_count) {
       if ((r.msgs[i] & 0xff00) != 0x7300) {
-        return false;
+        boot_resp_error(resp, "invalid payload length response client %d, got: %04x", i, r.msgs[i]);
+        return;
       }
       rr = r.msgs[i] & 0xff;
     }
@@ -248,19 +262,19 @@ bool upload(gba_link_mode_t mode) {
     if (mode == GBA_LINK_MODE_NORMAL) {
       uint32_t rn = transfer32_normal(yyyyyyyy);
       if ((rn >> 16) != (i & 0xffff)) {
-        printf("address mismatch at byte %d\n", i);
-        return false;
+        boot_resp_error(resp, "address mismatch at byte %d\n", i);
+        return;
       }
     } else {
       r = transfer16(mode, yyyyyyyy & 0xFFFF);
       if (!reply_each(r, i & 0xffff)) {
-        printf("address mismatch at byte %d", i);
-        return false;
+        boot_resp_error(resp, "address mismatch at byte %d", i);
+        return;
       }
       r = transfer16(mode, yyyyyyyy >> 16);
       if (!reply_each(r, (i + 2) & 0xffff)) {
-        printf("address mismatch at byte %d", i);
-        return false;
+        boot_resp_error(resp, "address mismatch at byte %d", i);
+        return;
       }
     }
   }
@@ -280,8 +294,8 @@ bool upload(gba_link_mode_t mode) {
   r = transfer16(mode, 0x0065);
   for (uint8_t ic = 0; ic < r.player_count; ic++) {
     if (r.msgs[ic] != (size & 0xffff)) {
-      printf("checksum reply for client %u failed, want %lu, got %u\n", ic, size & 0xffff, r.msgs[ic]);
-      return false;
+      boot_resp_error(resp, "checksum reply for client %u failed, want %lu, got %u\n", ic, size & 0xffff, r.msgs[ic]);
+      return;
     }
   }
 
@@ -300,7 +314,8 @@ bool upload(gba_link_mode_t mode) {
     }
 
     // invalid response
-    return false;
+    boot_resp_error(resp, "Invalid response waiting for CRC transfer");
+    return;
   }
 
   printf("signal CRC\n");
@@ -309,24 +324,19 @@ bool upload(gba_link_mode_t mode) {
   r = transfer16(mode, 0x0066);
   for (uint8_t ic = 0; ic < r.player_count; ic++) {
     if (r.msgs[ic] != 0x0075){
-      return false;
+      boot_resp_error(resp, "Unecpected CRC signal response, want %04x, got %04x", 0x0075, r.msgs[ic]);
+      return;
     }
   }
 
-  printf("exchange CRC\n");
   // Exchange CRC
   r = transfer16(mode, (uint16_t)(c & 0xffff));
   for (uint8_t ic = 0; ic < r.player_count; ic++) {
     if (r.msgs[ic] != c) {
-      printf("CRC failed, want %04x, got %04x\n", (uint16_t) (c & 0xffff), r.msgs[ic]);
-      return false;
+      boot_resp_error(resp, "CRC failed, want %04x, got %04x\n", (uint16_t) (c & 0xffff), r.msgs[ic]);
+      return;
     }
   }
-
-  printf("GBA link: ROM sent\n");
-
-  // Success!
-  return true;
 }
 
 gba_reply16_t transfer16_normal(uint16_t msg) {

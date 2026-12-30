@@ -6,6 +6,7 @@
 
 #include <pb_decode.h>
 #include <pb_encode.h>
+#include "gba_link.h"
 #include "pb.h"
 #include "rom.h"
 #include "serial.pb.h"
@@ -125,6 +126,10 @@ void cmd_task() {
       resp.which_msg = Response_upload_tag;
       rom_handle_upload_request(&req.msg.upload, &resp.msg.upload);
       break;
+    case Request_boot_tag:
+      resp.which_msg = Response_boot_tag;
+      handle_boot_request(&req.msg.boot, &resp.msg.boot);
+      break;
     default:
       send_error( "unknown message");
       return;
@@ -135,4 +140,3 @@ void cmd_task() {
 
   write(msg_buffer, os.bytes_written);
 }
-
