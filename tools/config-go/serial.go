@@ -1,6 +1,7 @@
 package main
 
 import (
+	"config/pb"
 	"errors"
 	"fmt"
 	"time"
@@ -30,7 +31,7 @@ func NewSerialClient(portName string) (*SerialClient, error) {
 		return nil, fmt.Errorf("Error opening serial port: %w", err)
 	}
 
-	port.SetReadTimeout(time.Second)
+	port.SetReadTimeout(time.Minute)
 
 	return &SerialClient{
 		port: port,
@@ -107,7 +108,7 @@ func (c *SerialClient) ReadPackage() ([]byte, error) {
 	}
 }
 
-func (c *SerialClient) ExchangePB(req, resp proto.Message) error {
+func (c *SerialClient) ExchangePB(req proto.Message, resp *pb.Response) error {
 	if err := c.port.ResetInputBuffer(); err != nil {
 		return err
 	}
@@ -120,10 +121,23 @@ func (c *SerialClient) ExchangePB(req, resp proto.Message) error {
 		return err
 	}
 
-	msgResp, err := c.ReadPackage()
-	if err != nil {
-		return err
-	}
+	for {
+		msgResp, err := c.ReadPackage()
+		if err != nil {
+			return err
+		}
 
-	return proto.Unmarshal(msgResp, resp)
+		if err := proto.Unmarshal(msgResp, resp); err != nil {
+			return err
+		}
+
+		switch r := resp.Msg.(type) {
+		case *pb.Response_GenericError:
+			return errors.New(r.GenericError.Msg)
+		case *pb.Response_Debug:
+			fmt.Println(r.Debug)
+		default:
+			return nil
+		}
+	}
 }

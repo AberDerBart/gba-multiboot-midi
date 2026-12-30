@@ -108,6 +108,7 @@ type Response struct {
 	// Types that are valid to be assigned to Msg:
 	//
 	//	*Response_GenericError
+	//	*Response_Debug
 	//	*Response_Upload
 	//	*Response_Boot
 	Msg           isResponse_Msg `protobuf_oneof:"msg"`
@@ -161,6 +162,15 @@ func (x *Response) GetGenericError() *Error {
 	return nil
 }
 
+func (x *Response) GetDebug() string {
+	if x != nil {
+		if x, ok := x.Msg.(*Response_Debug); ok {
+			return x.Debug
+		}
+	}
+	return ""
+}
+
 func (x *Response) GetUpload() *UploadResp {
 	if x != nil {
 		if x, ok := x.Msg.(*Response_Upload); ok {
@@ -187,6 +197,10 @@ type Response_GenericError struct {
 	GenericError *Error `protobuf:"bytes,1,opt,name=generic_error,json=genericError,proto3,oneof"`
 }
 
+type Response_Debug struct {
+	Debug string `protobuf:"bytes,4,opt,name=debug,proto3,oneof"`
+}
+
 type Response_Upload struct {
 	Upload *UploadResp `protobuf:"bytes,2,opt,name=upload,proto3,oneof"`
 }
@@ -196,6 +210,8 @@ type Response_Boot struct {
 }
 
 func (*Response_GenericError) isResponse_Msg() {}
+
+func (*Response_Debug) isResponse_Msg() {}
 
 func (*Response_Upload) isResponse_Msg() {}
 
@@ -455,9 +471,10 @@ const file_serial_proto_rawDesc = "" +
 	"\x06upload\x18\x02 \x01(\v2\n" +
 	".UploadReqH\x00R\x06upload\x12\x1e\n" +
 	"\x04boot\x18\x03 \x01(\v2\b.BootReqH\x00R\x04bootB\x05\n" +
-	"\x03msg\"\x88\x01\n" +
+	"\x03msg\"\xa0\x01\n" +
 	"\bResponse\x12-\n" +
-	"\rgeneric_error\x18\x01 \x01(\v2\x06.ErrorH\x00R\fgenericError\x12%\n" +
+	"\rgeneric_error\x18\x01 \x01(\v2\x06.ErrorH\x00R\fgenericError\x12\x16\n" +
+	"\x05debug\x18\x04 \x01(\tH\x00R\x05debug\x12%\n" +
 	"\x06upload\x18\x02 \x01(\v2\v.UploadRespH\x00R\x06upload\x12\x1f\n" +
 	"\x04boot\x18\x03 \x01(\v2\t.BootRespH\x00R\x04bootB\x05\n" +
 	"\x03msg\"-\n" +
@@ -525,6 +542,7 @@ func file_serial_proto_init() {
 	}
 	file_serial_proto_msgTypes[1].OneofWrappers = []any{
 		(*Response_GenericError)(nil),
+		(*Response_Debug)(nil),
 		(*Response_Upload)(nil),
 		(*Response_Boot)(nil),
 	}

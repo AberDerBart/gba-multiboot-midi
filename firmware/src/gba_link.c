@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include "hardware/gpio.h"
 #include "rom.h"
+#include "cmd.h"
 
 #define SO_PIN 2
 #define SI_PIN 3
@@ -115,6 +116,7 @@ void handle_boot_request(BootReq* _, BootResp* resp) {
 
   gba_link_mode_t mode = GBA_LINK_MODE_MULTI;
   
+  debugf("uploading ROM");
   uint32_t size = rom_get_size();
   if (size < 0xc0) {
     boot_resp_error(resp, "ROM not available");
@@ -127,9 +129,11 @@ void handle_boot_request(BootReq* _, BootResp* resp) {
   gba_reply16_t r;
 
   // Send connection request, wait for slave to enter Normal mode
+  debugf("Starting handshake SD %d", gpio_get(SD_PIN));
 
   for (uint8_t count = 0; count < 15;) {
     r = transfer16(mode, 0x6200);
+    debugf("response: %d clients, %04x", r.player_count, r.msgs[0]);
 
     if (reply_some(r, 0xffff) || reply_some(r, 0x0000) || r.player_count < 1) {
       // reset counter
@@ -147,6 +151,7 @@ void handle_boot_request(BootReq* _, BootResp* resp) {
   }
 
   // Exchange master/slave info
+  debugf("Exchanging role info");
   r = transfer16(mode, 0x6100 | client_bitmask(r.player_count));
   if (!reply_each_with_clientid(r, 0x7200)) {
     boot_resp_error(resp, "Invalid role info response");
@@ -154,6 +159,7 @@ void handle_boot_request(BootReq* _, BootResp* resp) {
   }
 
   // Send header
+  debugf("sending header");
   for (size_t i = 0; i < 0xc0; i += 2) {
     // Send 2 bytes at a time
     uint16_t xxxx = (uint16_t)rom[i] | (uint16_t)rom[i + 1] << 8;
@@ -165,12 +171,14 @@ void handle_boot_request(BootReq* _, BootResp* resp) {
   }
 
   // Transfer is complete
+  debugf("sending handshake");
   if (!handshake(mode, 0x6200, 0)) {
     boot_resp_error(resp, "handshake failed");
     return;
   }
 
   // Exchange master/slave info (again)
+  debugf("exchanging role info again");
   if (!handshake(mode, 0x6200 | client_bitmask(r.player_count), 0x7200)) {
     boot_resp_error(resp, "Invalid role info response");
     return;
@@ -181,6 +189,7 @@ void handle_boot_request(BootReq* _, BootResp* resp) {
 
 
   // Wait until slave is ready
+  debugf("waiting for clients");
   while (true) {
     r = transfer16(mode, 0x6300 | pp);
     if (reply_some_masked(r, 0x7200, 0xff00)) {
@@ -206,8 +215,9 @@ void handle_boot_request(BootReq* _, BootResp* resp) {
     m |= cc << (8 * (i + 1));
   }
 
-  printf("send handshake\n");
   // Send handshake
+  debugf("sending handshake");
+
   r = transfer16(mode, 0x6400 | hh);
   for (uint8_t i = 0; i < r.player_count; i++) {
     if ((r.msgs[i] & 0xff00) != 0x7300) {
@@ -220,6 +230,8 @@ void handle_boot_request(BootReq* _, BootResp* resp) {
   sleep_ms(1000 / 16);
 
   // Send length information
+  debugf("sending length info");
+
   uint16_t llll = (size - 0xc0) / 4 - 0x34;
   uint32_t f = hh;
   r = transfer16(mode, llll);
@@ -236,6 +248,8 @@ void handle_boot_request(BootReq* _, BootResp* resp) {
   }
 
   // Send encrypted payload
+  debugf("sending payload");
+
   uint32_t c = mode == GBA_LINK_MODE_NORMAL ? 0xc387 : 0xfff8;
   uint32_t x = mode == GBA_LINK_MODE_NORMAL ? 0xc37b : 0xa517;
   uint32_t k = mode == GBA_LINK_MODE_NORMAL ? 0x43202f2f : 0x6465646f;
@@ -278,9 +292,10 @@ void handle_boot_request(BootReq* _, BootResp* resp) {
       }
     }
   }
-  printf("final checksum update\n");
 
   // Final checksum update
+  debugf("final checksum update");
+
   c ^= f;
   for (unsigned bit = 0; bit < 32; ++bit) {
     bool carry = c & 1;
@@ -299,8 +314,8 @@ void handle_boot_request(BootReq* _, BootResp* resp) {
     }
   }
 
-  printf("wait for CRC transfer\n");
   // Wait until all slaves are ready for CRC transfer
+  debugf("wait for CRC transfer");
   while (true) {
     r = transfer16(mode, 0x0065);
 
@@ -318,9 +333,9 @@ void handle_boot_request(BootReq* _, BootResp* resp) {
     return;
   }
 
-  printf("signal CRC\n");
-
   // Signal that CRC will follow
+  debugf("signal CRC");
+
   r = transfer16(mode, 0x0066);
   for (uint8_t ic = 0; ic < r.player_count; ic++) {
     if (r.msgs[ic] != 0x0075){
@@ -330,6 +345,8 @@ void handle_boot_request(BootReq* _, BootResp* resp) {
   }
 
   // Exchange CRC
+  debugf("exchanging CRC");
+
   r = transfer16(mode, (uint16_t)(c & 0xffff));
   for (uint8_t ic = 0; ic < r.player_count; ic++) {
     if (r.msgs[ic] != c) {
@@ -337,6 +354,8 @@ void handle_boot_request(BootReq* _, BootResp* resp) {
       return;
     }
   }
+
+  debugf("ROM booted");
 }
 
 gba_reply16_t transfer16_normal(uint16_t msg) {

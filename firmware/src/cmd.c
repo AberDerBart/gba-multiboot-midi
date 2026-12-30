@@ -1,4 +1,5 @@
 #include "cmd.h"
+#include <stdarg.h>
 
 #include <pico/stdio.h>
 #include <stdio.h>
@@ -100,6 +101,21 @@ static void send_error(char* msg) {
   resp.which_msg = Response_generic_error_tag;
   resp.msg.generic_error.code = 1;
   snprintf(resp.msg.generic_error.msg, 128, "%s", msg);
+
+  pb_ostream_t os = pb_ostream_from_buffer(msg_buffer, sizeof(msg_buffer));
+  pb_encode(&os, Response_fields, &resp);
+
+  write(msg_buffer, os.bytes_written);
+}
+
+void debugf(const char* fmt, ...) {
+  static Response resp = Response_init_zero;
+  resp.which_msg = Response_debug_tag;
+
+  va_list args;
+  va_start(args, fmt);
+  vsnprintf(resp.msg.debug, sizeof(resp.msg.debug), fmt, args);
+  va_end(args);
 
   pb_ostream_t os = pb_ostream_from_buffer(msg_buffer, sizeof(msg_buffer));
   pb_encode(&os, Response_fields, &resp);
